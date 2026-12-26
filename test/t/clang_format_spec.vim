@@ -235,6 +235,13 @@ describe 'clang_format#replace()'
         let g:clang_format#command = './t/clang-format-dummy.sh'
         Expect "call clang_format#replace(1, line('$'))" to_throw_exception
     end
+
+    it 'displays formatter warnings without inserting them into the buffer'
+        let g:clang_format#command = './t/clang-format-warning.sh'
+        call clang_format#replace(1, line('$'))
+        Expect getline(1, '$') ==# ['int formatted;']
+        Expect execute('messages') =~# 'formatter warning'
+    end
 end
 " }}}
 
