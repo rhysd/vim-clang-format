@@ -84,18 +84,13 @@ endfunction
 
 function! s:success(result) abort
     let exit_success = (s:has_vimproc() ? vimproc#get_last_status() : v:shell_error) == 0
-    return exit_success && a:result !~# '^YAML:\d\+:\d\+: error: unknown key '
+    let unknown_key = '^YAML:\d\+:\d\+: error: unknown key '
+    return exit_success && a:result.output !~# unknown_key && a:result.diagnostics !~# unknown_key
 endfunction
 
 function! s:error_message(result) abort
-    echoerr 'clang-format has failed to format.'
-    if a:result =~# '^YAML:\d\+:\d\+: error: unknown key '
-        echohl ErrorMsg
-        for l in split(a:result, "\n")[0:1]
-            echomsg l
-        endfor
-        echohl None
-    endif
+    let details = empty(a:result) ? '' : "\n" . a:result
+    echoerr 'clang-format has failed to format.' . details
 endfunction
 
 function! clang_format#get_version() abort
@@ -217,9 +212,8 @@ function! s:detect_style_file() abort
     return findfile('.clang-format', dirname.';') != '' || findfile('_clang-format', dirname.';') != ''
 endfunction
 
-" clang_format#format_ranges is were the magic happends.
 " ranges is a list of pairs, like [[start1,end1],[start2,end2]...]
-function! clang_format#format_ranges(ranges) abort
+function! s:format_ranges(ranges) abort
     let args = ''
     for range in a:ranges
         let args .= printf(' -lines=%d:%d', range[0], range[1])
@@ -240,7 +234,22 @@ function! clang_format#format_ranges(ranges) abort
     let args .= g:clang_format#extra_args
     let clang_format = printf('%s %s --', s:shellescape(g:clang_format#command), args)
     let source = join(getline(1, '$'), "\n")
-    return s:system(clang_format, source)
+    let error_file = tempname()
+    try
+        let command = clang_format . ' 2>' . s:shellescape(error_file)
+        if !s:has_vimproc() && &shell =~# 'csh$'
+            let command = '/bin/sh -c ' . s:shellescape(command)
+        endif
+        let output = s:system(command, source)
+        let diagnostics = filereadable(error_file) ? join(readfile(error_file), "\n") : ''
+        return {'output': output, 'diagnostics': diagnostics}
+    finally
+        call delete(error_file)
+    endtry
+endfunction
+
+function! clang_format#format_ranges(ranges) abort
+    return s:format_ranges(a:ranges).output
 endfunction
 
 function! clang_format#format(line1, line2) abort
@@ -253,14 +262,19 @@ function! clang_format#replace_ranges(ranges, ...) abort
     call s:verify_command()
 
     let pos_save = a:0 >= 1 ? a:1 : getpos('.')
-    let formatted = clang_format#format_ranges(a:ranges)
-    if !s:success(formatted)
-        call s:error_message(formatted)
+    let result = s:format_ranges(a:ranges)
+    if !s:success(result)
+        call s:error_message(empty(result.diagnostics) ? result.output : result.diagnostics)
         return
+    endif
+    if !empty(result.diagnostics)
+        echohl WarningMsg
+        echomsg result.diagnostics
+        echohl None
     endif
 
     let winview = winsaveview()
-    let splitted = split(formatted, '\n', 1)
+    let splitted = split(result.output, '\n', 1)
 
     silent! undojoin
     if line('$') > len(splitted)
